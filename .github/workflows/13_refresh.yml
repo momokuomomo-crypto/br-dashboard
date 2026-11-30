@@ -1,0 +1,58 @@
+name: 13 Refresh (再集計)
+
+# 当日の確定済みレースの結果・払戻を取り込み、収支を計算し直してダッシュボードを更新する。
+# ダッシュボードの「再集計」ボタン（この画面で「Run workflow」）から手動で、
+# 毎日 9:00〜22:59 JST の毎時1回は 11_predict のリレーが起動する。重い学習・検証（20_analyze）は走らせない。
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: 13-refresh
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: scripts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: momokuomomo-crypto/br-project
+          token: ${{ secrets.BR_TOKEN }}
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - name: Collect today's results
+        run: ./quiet.sh refresh python -m br.main today
+      - name: Commit and push
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add ../data/input ../data/dashboard/run_status.json ../data/logs
+          git diff --cached --quiet || git commit -q -m "data: 当日の確定結果を取り込み（再集計） [skip ci]"
+          for i in 1 2 3; do
+            git pull -q --rebase -X theirs origin main && git push -q origin HEAD:main && break
+            sleep 10
+          done
+
+  pages:
+    needs: refresh
+    if: always()
+    uses: ./.github/workflows/21_pages.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

@@ -1,0 +1,49 @@
+name: 21 Pages
+
+# ダッシュボードを作り、暗号化して（br/dashboard/protect.py、合言葉を入れた人のブラウザだけで読める）GitHub Pages に公開する。
+# 購入履歴（br-project の data/real_bets.csv）を更新したときも、これを手動で実行するか、次の自動更新（毎時）を待つ。
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: 21-pages
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: momokuomomo-crypto/br-project
+          token: ${{ secrets.BR_TOKEN }}
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r scripts/requirements.txt
+      - name: Build (encrypted)
+        working-directory: scripts
+        run: |
+          ./quiet.sh pages python -m br.main dashboard ../site
+          # 暗号化されていないページは公開しない
+          for f in ../site/*.html; do grep -q 'id="d" type="application/json"' "$f" || { echo "暗号化されていないページがあるので中止"; exit 1; }; done
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,116 @@
+name: 11 Predict
+
+# 5時間40分動き続け、終わる直前に自分自身を workflow_dispatch で起動し直す（リレー。GitHub の定期実行は遅れたり動かないことがあるため）。
+# 7:45〜21:30 JST は2分ごとに予想し、6:00〜7:45 JST には毎朝の収集（10_collect）、9:00〜22:59 JST には毎時の再集計（13_refresh）も起動する。
+# 「購入」が出たらその場で KB 買い通知アプリへ【競艇】付きで通知する（Secret BR_TOKEN で kb-dashboard の notify_test.yml を起動）。
+# 予想が増えたら非公開の br-project に push し、21_pages でダッシュボード（暗号化）を更新する。
+# コード・データは非公開の br-project。処理の出力は公開のログに出さず、br-project の data/logs/ に書く。
+
+on:
+  schedule:
+    - cron: "*/30 23 * * *"   # 8:00〜8:59 JST
+    - cron: "*/30 0-12 * * *" # 9:00〜21:59 JST
+  workflow_dispatch:
+    inputs:
+      once:
+        description: "時間帯に関係なく1回だけ判定する（確認用）"
+        type: boolean
+        default: false
+      notify_test:
+        description: "通知の確認用に見本の通知を1通だけ送る（予想はしない）"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ inputs.notify_test && '11-notify-test' || '11-predict' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  predict:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    defaults:
+      run:
+        working-directory: scripts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: momokuomomo-crypto/br-project
+          token: ${{ secrets.BR_TOKEN }}
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - name: Notify test (通知の確認用)
+        if: inputs.notify_test
+        env:
+          NOTIFY_DISPATCH_TOKEN: ${{ secrets.BR_TOKEN }}
+        run: ./quiet.sh notify-test python -m br.notify
+      - name: Predict once (確認用)
+        if: inputs.once && !inputs.notify_test
+        env:
+          NOTIFY_DISPATCH_TOKEN: ${{ secrets.BR_TOKEN }}
+        run: ./quiet.sh predict python -m br.main predict
+      - name: Predict loop
+        if: ${{ !inputs.once && !inputs.notify_test }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTIFY_DISPATCH_TOKEN: ${{ secrets.BR_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          end=$(( $(date +%s) + 340*60 ))
+          collected=""
+          refreshed=""
+          while [ "$(date +%s)" -lt "$end" ]; do
+            hm=$(TZ=Asia/Tokyo date +%H%M)
+            if [ "$hm" -ge 0600 ] && [ "$hm" -lt 0745 ] && [ -z "$collected" ]; then
+              gh workflow run 10_collect.yml --ref main && collected=1 || echo "収集の起動に失敗"
+            fi
+            hh=$(TZ=Asia/Tokyo date +%Y%m%d%H)
+            if [ "$hm" -ge 0900 ] && [ "$hm" -lt 2300 ] && [ "$refreshed" != "$hh" ]; then
+              refreshed="$hh"
+              gh workflow run 13_refresh.yml --ref main || echo "再集計の起動に失敗"
+            fi
+            if [ "$hm" -lt 0745 ] || [ "$hm" -gt 2130 ]; then
+              sleep 300; continue
+            fi
+            git pull -q --rebase -X theirs origin main || true
+            failed=""
+            ./quiet.sh predict python -m br.main predict > /dev/null || failed=1
+            mkdir -p ../data/predictions
+            git add ../data/predictions
+            if [ -n "$failed" ] || ! git diff --cached --quiet -- ../data/predictions; then
+              git add ../data/logs
+            fi
+            # 予想・ログ以外の変更（実行履歴など）は捨てる。残すと次の pull --rebase が失敗して push できない
+            git -C .. checkout -q -- .
+            if ! git diff --cached --quiet; then
+              changed=""
+              git diff --cached --quiet -- ../data/predictions || changed=1
+              git commit -q -m "data: 当日の予想を記録 [skip ci]"
+              for i in 1 2 3; do
+                git pull -q --rebase -X theirs origin main && git push -q origin HEAD:main && break
+                sleep 10
+              done
+              if [ -n "$changed" ]; then
+                gh workflow run 21_pages.yml --ref main || echo "ダッシュボード更新の起動に失敗"
+              fi
+            fi
+            [ -n "$failed" ] && echo "予想でエラー（次の回で再試行）"
+            git -C .. checkout -q -- . 2>/dev/null || true
+            sleep 120
+          done
+      - name: Relay (次の実行を起動)
+        if: ${{ always() && !inputs.once && !inputs.notify_test }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run 11_predict.yml --ref main
