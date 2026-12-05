@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: 21-pages
+  group: 21-pages-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
