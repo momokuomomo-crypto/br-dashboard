@@ -9,7 +9,9 @@ on:
 
 concurrency:
   group: 21-pages-${{ github.ref }}
-  cancel-in-progress: true
+  # 公開の途中で取り消すと GitHub Pages 側の公開も取り消され、次々に来る公開で毎回打ち切られて
+  # ページが何十分も差し替わらなくなる（2026-12-05）。実行中の公開は最後まで走らせ、待ちは最新の1つだけ残す。
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -49,7 +51,7 @@ jobs:
       # 公開の版（pages_build_version）はこのリポジトリに実在するコミットでないと 404 になる（任意の値は不可）。
       # このリポジトリはコミットがほとんど増えないので毎回同じ版になり、2026-12-05 13:04〜14:09 は
       # 「成功」と出るのに公開ページが差し替わらなかった（同じ版の前回の公開が残っていると、新しい公開がそれに吸収される様子）。
-      # そこで、同じ版の前回の公開を状態を記録してから取り消し、あらためて公開して succeed まで待つ。
+      # 前回の公開の状態を記録してから公開し、succeed まで（最大10分）待つ。
       - uses: actions/github-script@v7
         with:
           script: |
@@ -60,17 +62,17 @@ jobs:
             if (!art) { core.setFailed('公開用の成果物が見つからない'); return; }
             const get = async id => (await github.request('GET /repos/{owner}/{repo}/pages/deployments/{id}', { owner, repo, id })).data.status;
             try { core.info(`前回の公開の状態: ${await get(ver)}`); } catch (e) { core.info(`前回の公開の状態: なし (${e.status})`); }
-            try { await github.request('POST /repos/{owner}/{repo}/pages/deployments/{id}/cancel', { owner, repo, id: ver }); core.info('前回の公開を取り消し'); } catch (e) { core.info(`取り消し不要 (${e.status})`); }
             const oidc = await core.getIDToken();
             const res = await github.request('POST /repos/{owner}/{repo}/pages/deployments', {
               owner, repo, artifact_id: art.id, pages_build_version: ver, oidc_token: oidc });
             const id = res.data.id || (res.data.status_url || '').split('/').pop() || ver;
             core.info(`公開を作成: ${id}`);
-            for (let i = 0; i < 60; i++) {
+            for (let i = 0; i < 120; i++) {
               await new Promise(r => setTimeout(r, 5000));
-              const st = await get(id);
+              let st = ''; try { st = await get(id); } catch (e) { st = `error ${e.status}`; }
               core.info(`status: ${st}`);
               if (st === 'succeed') return;
+              if (!st && i >= 35) { core.warning('3分たっても公開の状態が出ない（GitHub 側の待ち）。次の公開に任せる'); return; }
               if (['deployment_failed', 'deployment_content_failed', 'deployment_cancelled', 'deployment_lost', 'deployment_attempt_error'].includes(st)) { core.setFailed(`公開に失敗: ${st}`); return; }
             }
             core.setFailed('公開が5分で終わらない');
