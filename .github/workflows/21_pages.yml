@@ -46,25 +46,29 @@ jobs:
       name: github-pages
       url: https://momokuomomo-crypto.github.io/br-dashboard/
     steps:
-      # actions/deploy-pages は版（pages_build_version）にリポジトリのコミット（GITHUB_SHA）を使う。
-      # このリポジトリはコミットがほとんど増えないので毎回同じ版になり、2026-12-05 13:04 以降は
-      # 「成功」と出るのに公開ページが差し替わらなくなった。毎回ちがう版で公開する。
+      # 公開の版（pages_build_version）はこのリポジトリに実在するコミットでないと 404 になる（任意の値は不可）。
+      # このリポジトリはコミットがほとんど増えないので毎回同じ版になり、2026-12-05 13:04〜14:09 は
+      # 「成功」と出るのに公開ページが差し替わらなかった（同じ版の前回の公開が残っていると、新しい公開がそれに吸収される様子）。
+      # そこで、同じ版の前回の公開を状態を記録してから取り消し、あらためて公開して succeed まで待つ。
       - uses: actions/github-script@v7
         with:
           script: |
-            const crypto = require('crypto');
             const { owner, repo } = context.repo;
+            const ver = context.sha;
             const arts = await github.rest.actions.listWorkflowRunArtifacts({ owner, repo, run_id: context.runId });
             const art = arts.data.artifacts.find(a => a.name === 'github-pages');
             if (!art) { core.setFailed('公開用の成果物が見つからない'); return; }
-            const ver = crypto.createHash('sha1').update(`${context.sha}-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}-${Date.now()}`).digest('hex');
+            const get = async id => (await github.request('GET /repos/{owner}/{repo}/pages/deployments/{id}', { owner, repo, id })).data.status;
+            try { core.info(`前回の公開の状態: ${await get(ver)}`); } catch (e) { core.info(`前回の公開の状態: なし (${e.status})`); }
+            try { await github.request('POST /repos/{owner}/{repo}/pages/deployments/{id}/cancel', { owner, repo, id: ver }); core.info('前回の公開を取り消し'); } catch (e) { core.info(`取り消し不要 (${e.status})`); }
             const oidc = await core.getIDToken();
             const res = await github.request('POST /repos/{owner}/{repo}/pages/deployments', {
               owner, repo, artifact_id: art.id, pages_build_version: ver, oidc_token: oidc });
             const id = res.data.id || (res.data.status_url || '').split('/').pop() || ver;
+            core.info(`公開を作成: ${id}`);
             for (let i = 0; i < 60; i++) {
               await new Promise(r => setTimeout(r, 5000));
-              const st = (await github.request('GET /repos/{owner}/{repo}/pages/deployments/{id}', { owner, repo, id })).data.status;
+              const st = await get(id);
               core.info(`status: ${st}`);
               if (st === 'succeed') return;
               if (['deployment_failed', 'deployment_content_failed', 'deployment_cancelled', 'deployment_lost', 'deployment_attempt_error'].includes(st)) { core.setFailed(`公開に失敗: ${st}`); return; }
