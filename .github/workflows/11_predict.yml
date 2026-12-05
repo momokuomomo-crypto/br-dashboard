@@ -1,7 +1,7 @@
 name: 11 Predict
 
 # 5時間40分動き続け、終わる直前に自分自身を workflow_dispatch で起動し直す（リレー。GitHub の定期実行は遅れたり動かないことがあるため）。
-# 7:45〜21:30 JST は2分ごと（締切20分以内に展示待ちのレースがあれば30秒ごと）に予想し、6:00〜7:45 JST には毎朝の収集（10_collect）、9:00〜22:59 JST には毎時の再集計（13_refresh）も起動する。
+# 7:45〜22:50 JST（最終22:45締切の深夜レースまで）は2分ごと（締切20分以内に展示待ちのレースがあれば30秒ごと）に予想し、6:00〜7:45 JST には毎朝の収集（10_collect）、9:00〜23:59 JST には毎時の再集計（13_refresh）も起動する。
 # 「購入」が出たらその場で KB 買い通知アプリへ【競艇】付きで通知する（Secret BR_TOKEN で kb-dashboard の notify_test.yml を起動）。
 # 予想が増えたら非公開の br-project に push し、21_pages でダッシュボード（暗号化）を更新する。
 # コード・データは非公開の br-project。処理の出力は公開のログに出さず、br-project の data/logs/ に書く。
@@ -9,7 +9,7 @@ name: 11 Predict
 on:
   schedule:
     - cron: "*/30 23 * * *"   # 8:00〜8:59 JST
-    - cron: "*/30 0-12 * * *" # 9:00〜21:59 JST
+    - cron: "*/30 0-13 * * *" # 9:00〜22:59 JST
   workflow_dispatch:
     inputs:
       once:
@@ -76,11 +76,11 @@ jobs:
               gh workflow run 10_collect.yml --ref main && collected=1 || echo "収集の起動に失敗"
             fi
             hh=$(TZ=Asia/Tokyo date +%Y%m%d%H)
-            if [ "$hm" -ge 0900 ] && [ "$hm" -lt 2300 ] && [ "$refreshed" != "$hh" ]; then
+            if [ "$hm" -ge 0900 ] && [ "$hm" -le 2359 ] && [ "$refreshed" != "$hh" ]; then
               refreshed="$hh"
               gh workflow run 13_refresh.yml --ref main || echo "再集計の起動に失敗"
             fi
-            if [ "$hm" -lt 0745 ] || [ "$hm" -gt 2130 ]; then
+            if [ "$hm" -lt 0745 ] || [ "$hm" -gt 2250 ]; then
               sleep 300; continue
             fi
             git pull -q --rebase -X theirs origin main || true
