@@ -54,7 +54,7 @@ jobs:
     uses: ./.github/workflows/21_pages.yml
     secrets: inherit
     permissions:
-      contents: read
+      contents: write
       pages: write
       id-token: write
       actions: read

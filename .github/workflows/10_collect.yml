@@ -52,6 +52,7 @@ jobs:
     uses: ./.github/workflows/20_analyze.yml
     secrets: inherit
     permissions:
-      contents: read
+      contents: write
       pages: write
       id-token: write
+      actions: read
