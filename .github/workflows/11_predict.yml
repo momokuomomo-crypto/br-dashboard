@@ -1,6 +1,6 @@
 name: 11 Predict
 
-# 5時間40分動き続け、終わる直前に自分自身を workflow_dispatch で起動し直す（リレー。GitHub の定期実行は遅れたり動かないことがあるため）。
+# 5時間40分動き続け、終わったら（失敗・ランナー落ちでも）別ジョブ relay で自分自身を workflow_dispatch で起動し直す（リレー。GitHub の定期実行は遅れたり動かないことがあるため）。
 # 7:45〜22:50 JST（最終22:45締切の深夜レースまで）は2分ごと（締切20分以内に展示待ちのレースがあれば30秒ごと）に予想し、6:00〜7:45 JST には毎朝の収集（10_collect）、9:00〜23:59 JST には毎時の再集計（13_refresh）も起動する。
 # 「購入」が出たらその場で KB 買い通知アプリへ【競艇】付きで通知する（Secret BR_TOKEN で kb-dashboard の notify_test.yml を起動）。
 # 予想が増えたら非公開の br-project に push し、21_pages でダッシュボード（暗号化）を更新する。
@@ -114,8 +114,22 @@ jobs:
               sleep 120
             fi
           done
+  # 次の実行の起動は別のジョブ（別のランナー）で行う。同じジョブの最後のステップに置くと、
+  # ランナーが落ちたとき（"The hosted runner lost communication with the server"）にステップごと実行されず、
+  # リレーが途切れて GitHub の定期実行頼みになる。2026-12-09 は 8:36 JST に落ち、定期実行も16:35まで動かず、
+  # 日中の約8時間、予想・ダッシュボード・status.json が止まった。別ジョブなら前のジョブが落ちても新しいランナーで動く。
+  relay:
+    needs: predict
+    if: ${{ always() && !inputs.once && !inputs.notify_test }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
       - name: Relay (次の実行を起動)
-        if: ${{ always() && !inputs.once && !inputs.notify_test }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run 11_predict.yml --ref main
+        run: |
+          for i in 1 2 3; do
+            gh workflow run 11_predict.yml --ref main && exit 0
+            sleep 20
+          done
+          exit 1
